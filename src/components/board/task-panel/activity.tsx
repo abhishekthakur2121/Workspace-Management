@@ -1,12 +1,19 @@
-import { ArrowRight } from "lucide-react";
+"use client";
+
+import { useState } from "react";
+import { ArrowRight, ChevronRight } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { formatDue } from "@/lib/dates";
 import { fullDate, timeAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { ThreadActivity } from "@/server/actions/comments";
+import { MentionText } from "@/components/mentions/mention-text";
 import { PRIORITIES } from "../model";
+import { useMentionPeople } from "./people";
 
 // The task's change history, rendered from the snapshots in the Activity table.
+// Text changes (the description, updates) keep the full before and after, shown
+// on request.
 export function ActivityLog({ items }: { items: ThreadActivity[] }) {
   if (!items.length) {
     return <p className="p-10 text-center text-sm text-muted">No changes recorded yet.</p>;
@@ -42,10 +49,59 @@ const FIELD_LABELS: Record<string, string> = {
   priority: "Priority",
   tags: "Tags",
   group: "Group",
+  description: "Description",
 };
 
+// Logged text: a description is stored as the text itself, an update as
+// { commentId, body, author? }.
+const textOf = (v: unknown): string | null =>
+  typeof v === "string" ? v : v && typeof v === "object" && "body" in v && typeof v.body === "string" ? v.body : null;
+
 function Describe({ a }: { a: ThreadActivity }) {
+  if (a.field === "description") {
+    const before = textOf(a.oldValue);
+    const after = textOf(a.newValue);
+    return (
+      <>
+        <span className="text-muted">{!before ? "added a description" : !after ? "removed the description" : "edited the description"}</span>
+        <TextChange before={before} after={after} />
+      </>
+    );
+  }
   switch (a.action) {
+    case "commented":
+      return (
+        <>
+          <span className="text-muted">posted an update</span>
+          <Quote text={textOf(a.newValue)} />
+        </>
+      );
+    case "comment_edited":
+      return (
+        <>
+          <span className="text-muted">edited an update</span>
+          <TextChange before={textOf(a.oldValue)} after={textOf(a.newValue)} />
+        </>
+      );
+    case "comment_deleted": {
+      const author = a.oldValue && typeof a.oldValue === "object" && "author" in a.oldValue ? String(a.oldValue.author) : null;
+      const theirs = author && author !== (a.actor?.name ?? a.actor?.email);
+      return (
+        <>
+          <span className="text-muted">deleted an update{theirs ? ` by ${author}` : ""}</span>
+          <TextChange before={textOf(a.oldValue)} after={null} label="Show deleted text" beforeTitle="Deleted text" />
+        </>
+      );
+    }
+    case "mentioned": {
+      const v = (a.newValue ?? {}) as { people?: string[]; in?: string };
+      return (
+        <span className="text-muted">
+          tagged <span className="font-medium text-foreground">{(v.people ?? []).join(", ")}</span> in{" "}
+          {v.in === "description" ? "the description" : "an update"}
+        </span>
+      );
+    }
     case "created":
       return <span className="text-muted">created this task</span>;
     case "deleted":
@@ -108,4 +164,63 @@ function Value({ field, value, faded }: { field: string; value: unknown; faded?:
   if (field === "accountable" && typeof value === "object" && value && "name" in value) return chip((value as { name: string }).name);
   if (Array.isArray(value)) return chip(value.map((v) => (field === "tags" ? `#${v}` : v)).join(", "));
   return chip(String(value));
+}
+
+// A short, muted quote of logged text.
+function Quote({ text }: { text: string | null }) {
+  const { everyone } = useMentionPeople();
+  if (!text) return null;
+  return (
+    <p className="mt-1 line-clamp-3 border-l-2 border-grid pl-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap text-muted">
+      <MentionText text={text} people={everyone} />
+    </p>
+  );
+}
+
+// Before and after of a text change, hidden until asked for.
+function TextChange({
+  before,
+  after,
+  label = "Show changes",
+  beforeTitle = "Before",
+}: {
+  before: string | null;
+  after: string | null;
+  label?: string;
+  beforeTitle?: string;
+}) {
+  const { everyone } = useMentionPeople();
+  const [open, setOpen] = useState(false);
+  const block = (title: string, text: string | null, faded?: boolean) => (
+    <div>
+      <p className="mb-1 text-[11px] font-medium tracking-wide text-muted uppercase">{title}</p>
+      <div
+        className={cn(
+          "max-h-60 overflow-y-auto rounded-lg border border-grid bg-surface px-3 py-2 text-xs leading-relaxed break-words whitespace-pre-wrap",
+          faded && "text-muted",
+        )}
+      >
+        {text ? <MentionText text={text} people={everyone} /> : <span className="text-muted italic">empty</span>}
+      </div>
+    </div>
+  );
+  return (
+    <div className="mt-1">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline"
+      >
+        <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+        {open ? "Hide" : label}
+      </button>
+      {open && (
+        <div className="anim-page mt-2 space-y-2">
+          {before !== null && block(beforeTitle, before, true)}
+          {after !== null && block(before !== null ? "After" : "Text", after)}
+          {before === null && after === null && <p className="text-xs text-muted">No text was recorded.</p>}
+        </div>
+      )}
+    </div>
+  );
 }

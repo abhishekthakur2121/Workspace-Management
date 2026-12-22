@@ -11,11 +11,13 @@ import { useBoard } from "../board-context";
 import { DueCell, NameEditor, PeopleCell, PriorityCell, StatusCell, TagsCell } from "../cells";
 import type { TaskRow } from "../model";
 import { ActivityLog } from "./activity";
+import { Description } from "./description";
 import { Updates } from "./updates";
 
 type Tab = "updates" | "activity";
 
-// Side panel for one task: its fields, the Updates thread and the change log.
+// Side panel for one task or subtask: its fields, the description, the
+// Updates thread and the change log.
 export function TaskPanel() {
   const { tasks, board, openTaskId, closeTask } = useBoard();
   const task = openTaskId ? tasks.find((t) => t.id === openTaskId) : undefined;
@@ -26,6 +28,12 @@ export function TaskPanel() {
         <D.Overlay className="anim-overlay fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]" />
         <D.Content
           aria-describedby={undefined}
+          // The panel hears Esc before the focused field does. Fields that use
+          // Esc themselves (an open editor, the people list) say so with
+          // data-keeps-escape, and then Esc is theirs.
+          onEscapeKeyDown={(e) => {
+            if (document.activeElement?.closest("[data-keeps-escape]")) e.preventDefault();
+          }}
           className="anim-sheet fixed inset-y-0 right-0 z-50 flex w-full max-w-[580px] flex-col border-l border-grid bg-surface shadow-2xl outline-none"
         >
           {task ? (
@@ -68,6 +76,8 @@ function PanelBody({ task }: { task: TaskRow }) {
     };
   }, [task.id, board.version]);
 
+  const lastDescriptionEdit = thread?.activity.find((a) => a.field === "description");
+
   return (
     <>
       <header className="border-b border-grid px-6 pt-5 pb-4">
@@ -97,47 +107,70 @@ function PanelBody({ task }: { task: TaskRow }) {
             <NameEditor task={task} className="-ml-2 text-xl font-semibold" />
           </div>
         </D.Title>
-
-        <dl className="mt-4 grid grid-cols-[110px_1fr] overflow-clip rounded-xl border border-grid text-sm">
-          {(
-            [
-              ["Status", <StatusCell key="s" task={task} />],
-              ["Accountable", <PeopleCell key="a" task={task} field="accountable" />],
-              ["Responsible", <PeopleCell key="r" task={task} field="responsible" />],
-              ["Due date", <DueCell key="d" task={task} />],
-              ["Priority", <PriorityCell key="p" task={task} />],
-              ["Tags", <TagsCell key="t" task={task} />],
-            ] as const
-          ).map(([label, cell]) => (
-            <div key={label} className="contents">
-              <dt className="flex h-10 items-center border-b border-grid bg-background/50 px-3 text-xs font-medium text-muted [&:nth-last-child(2)]:border-b-0">
-                {label}
-              </dt>
-              <dd className="h-10 border-b border-l border-grid [&:last-child]:border-b-0 [&>button]:justify-start">{cell}</dd>
-            </div>
-          ))}
-        </dl>
       </header>
 
-      <div role="tablist" aria-label="Task details" className="flex gap-5 border-b border-grid px-6">
-        <TabButton active={tab === "updates"} onClick={() => setTab("updates")} icon={<MessageSquare />}>
-          Updates{thread?.comments.length ? ` (${thread.comments.length})` : ""}
-        </TabButton>
-        <TabButton active={tab === "activity"} onClick={() => setTab("activity")} icon={<History />}>
-          Activity
-        </TabButton>
-      </div>
+      {/* One scroll area: fields, description, then the tabs (which stay in view). */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="px-6 pt-4 pb-5">
+          <dl className="grid grid-cols-[110px_1fr] overflow-clip rounded-xl border border-grid text-sm">
+            {(
+              [
+                ["Status", <StatusCell key="s" task={task} />],
+                ["Accountable", <PeopleCell key="a" task={task} field="accountable" />],
+                ["Responsible", <PeopleCell key="r" task={task} field="responsible" />],
+                ["Due date", <DueCell key="d" task={task} />],
+                ["Priority", <PriorityCell key="p" task={task} />],
+                ["Tags", <TagsCell key="t" task={task} />],
+              ] as const
+            ).map(([label, cell]) => (
+              <div key={label} className="contents">
+                <dt className="flex h-10 items-center border-b border-grid bg-background/50 px-3 text-xs font-medium text-muted [&:nth-last-child(2)]:border-b-0">
+                  {label}
+                </dt>
+                <dd className="h-10 border-b border-l border-grid [&:last-child]:border-b-0 [&>button]:justify-start">{cell}</dd>
+              </div>
+            ))}
+          </dl>
 
-      <div className="flex-1 overflow-y-auto bg-background/40">
-        {!thread ? (
-          <div className="flex items-center justify-center gap-2 p-10 text-sm text-muted">
-            <Loader2 className="size-4 animate-spin" /> Loading…
-          </div>
-        ) : tab === "updates" ? (
-          <Updates taskId={task.id} thread={thread} setThread={setThread} />
-        ) : (
-          <ActivityLog items={thread.activity} />
-        )}
+          {thread ? (
+            <Description
+              taskId={task.id}
+              description={thread.description}
+              lastEdit={
+                lastDescriptionEdit
+                  ? {
+                      by: lastDescriptionEdit.actor ? (lastDescriptionEdit.actor.name ?? lastDescriptionEdit.actor.email) : "Deleted user",
+                      at: lastDescriptionEdit.createdAt,
+                    }
+                  : null
+              }
+              onSaved={(description) => setThread((t) => t && { ...t, description })}
+            />
+          ) : (
+            <div className="mt-5 h-16 animate-pulse rounded-xl bg-hover/60" />
+          )}
+        </div>
+
+        <div role="tablist" aria-label="Task details" className="sticky top-0 z-10 flex gap-5 border-y border-grid bg-surface px-6">
+          <TabButton active={tab === "updates"} onClick={() => setTab("updates")} icon={<MessageSquare />}>
+            Updates{thread?.comments.length ? ` (${thread.comments.length})` : ""}
+          </TabButton>
+          <TabButton active={tab === "activity"} onClick={() => setTab("activity")} icon={<History />}>
+            Activity
+          </TabButton>
+        </div>
+
+        <div className="min-h-[40%] bg-background/40">
+          {!thread ? (
+            <div className="flex items-center justify-center gap-2 p-10 text-sm text-muted">
+              <Loader2 className="size-4 animate-spin" /> Loading…
+            </div>
+          ) : tab === "updates" ? (
+            <Updates taskId={task.id} thread={thread} setThread={setThread} />
+          ) : (
+            <ActivityLog items={thread.activity} />
+          )}
+        </div>
       </div>
 
       <footer className="flex justify-end border-t border-grid px-6 py-2 sm:hidden">

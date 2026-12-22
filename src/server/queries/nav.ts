@@ -3,13 +3,14 @@ import { cache } from "react";
 import { db } from "@/server/db";
 import { isAppAdmin, isSuperAdmin, visibleBoardWhere, visibleWorkspaceWhere, type Actor } from "@/server/access";
 import { countPendingLeave } from "@/server/queries/leave";
+import { countUnreadNotifications } from "@/server/queries/notifications";
 
 // Everything the sidebar needs: the workspaces and boards this person can
 // see, with what they may do there. cache() dedupes the layout's and the
 // page's calls within one request (requireUser() returns the same object).
 export const getNavData = cache(async (user: Actor) => {
   const superAdmin = isSuperAdmin(user);
-  const [workspaces, favorites, pendingLeave] = await Promise.all([
+  const [workspaces, favorites, pendingLeave, unreadNotifications] = await Promise.all([
     db.workspace.findMany({
       where: { deletedAt: null, ...visibleWorkspaceWhere(user) },
       orderBy: { position: "asc" },
@@ -31,6 +32,7 @@ export const getNavData = cache(async (user: Actor) => {
       select: { boardId: true },
     }),
     countPendingLeave(user),
+    countUnreadNotifications(user),
   ]);
 
   return {
@@ -49,6 +51,7 @@ export const getNavData = cache(async (user: Actor) => {
     favoriteBoardIds: favorites.map((f) => f.boardId),
     canCreateWorkspaces: isAppAdmin(user),
     pendingLeave,
+    unreadNotifications,
   };
 });
 

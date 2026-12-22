@@ -1,18 +1,22 @@
 "use client";
 
 import { startTransition, useRef, useState } from "react";
-import { Loader2, MessageSquare, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { AtSign, Loader2, MessageSquare, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { MentionText } from "@/components/mentions/mention-text";
+import { MentionTextarea, type MentionTextareaHandle } from "@/components/mentions/mention-textarea";
 import { addComment, deleteComment, editComment, type TaskThread, type ThreadComment } from "@/server/actions/comments";
 import { fullDate, timeAgo } from "@/lib/time";
+import { toEditable, toStored, type Mention } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 import { useBoard } from "../board-context";
-import { focusAfterMenu } from "@/lib/focus";
+import { useMentionPeople } from "./people";
 
-// The task's comment thread: post, edit and delete updates.
+// The task's comment thread: post, edit and delete updates. Type @ to tag
+// someone; they're told in their inbox.
 export function Updates({
   taskId,
   thread,
@@ -24,13 +28,16 @@ export function Updates({
 }) {
   const { board, currentUserId } = useBoard();
   const me = board.users.find((u) => u.id === currentUserId);
+  const { candidates } = useMentionPeople();
   const [draft, setDraft] = useState("");
+  const [mentions, setMentions] = useState<Mention[]>([]);
   const [posting, setPosting] = useState(false);
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const editor = useRef<MentionTextareaHandle>(null);
 
   function post() {
-    const body = draft.trim();
+    const body = toStored(draft, mentions).trim();
     if (!body || posting) return;
+    const typed = { draft, mentions };
     setPosting(true);
     const temp: ThreadComment = {
       id: `temp-${crypto.randomUUID()}`,
@@ -42,17 +49,19 @@ export function Updates({
     };
     setThread((t) => t && { ...t, comments: [temp, ...t.comments] });
     setDraft("");
+    setMentions([]);
     startTransition(async () => {
       try {
         const saved = await addComment({ taskId, body });
         setThread((t) => t && { ...t, comments: t.comments.map((c) => (c.id === temp.id ? saved : c)) });
       } catch {
         setThread((t) => t && { ...t, comments: t.comments.filter((c) => c.id !== temp.id) });
-        setDraft(body);
+        setDraft(typed.draft);
+        setMentions(typed.mentions);
         toast.error("Couldn't post your update. Please try again.");
       } finally {
         setPosting(false);
-        textarea.current?.focus();
+        editor.current?.focus();
       }
     });
   }
@@ -60,21 +69,27 @@ export function Updates({
   return (
     <div className="space-y-4 p-6">
       <div className="card-shadow rounded-xl border border-grid bg-surface transition focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
-        <textarea
-          ref={textarea}
+        <MentionTextarea
+          ref={editor}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          mentions={mentions}
+          people={candidates}
+          onChange={(value, tagged) => {
+            setDraft(value);
+            setMentions(tagged);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) post();
           }}
           rows={3}
           maxLength={5000}
-          placeholder="Write an update…"
+          placeholder="Write an update… Type @ to tag someone."
           aria-label="Write an update"
           className="block w-full resize-y rounded-t-xl bg-transparent px-4 pt-3 text-sm outline-none placeholder:text-muted"
         />
-        <div className="flex items-center justify-between px-3 pb-2.5">
-          <span className="text-xs text-muted">Ctrl + Enter to post</span>
+        <div className="flex items-center gap-2 px-3 pb-2.5">
+          <TagButton onClick={() => editor.current?.startMention()} />
+          <span className="flex-1 text-xs text-muted">Ctrl + Enter to post</span>
           <Button size="sm" onClick={post} disabled={!draft.trim() || posting}>
             {posting && <Loader2 className="size-3.5 animate-spin" />} Update
           </Button>
@@ -98,10 +113,28 @@ export function Updates({
   );
 }
 
+function TagButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Tag someone"
+      title="Tag someone"
+      onMouseDown={(e) => e.preventDefault()} // keep the caret where it is
+      onClick={onClick}
+      className="rounded-md p-1 text-muted transition hover:bg-hover hover:text-foreground"
+    >
+      <AtSign className="size-4" />
+    </button>
+  );
+}
+
 function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread: React.Dispatch<React.SetStateAction<TaskThread | null>> }) {
   const { currentUserId, isAdmin } = useBoard();
+  const { everyone, candidates, nameOf } = useMentionPeople();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(comment.body);
+  const [draft, setDraft] = useState("");
+  const [mentions, setMentions] = useState<Mention[]>([]);
+  const editor = useRef<MentionTextareaHandle>(null);
   const [confirming, setConfirming] = useState(false);
   // Author is null once that person was permanently deleted.
   const author = comment.author;
@@ -109,10 +142,19 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
   const pending = comment.id.startsWith("temp-");
   const name = author ? (author.name ?? author.email) : "Deleted user";
 
+  function startEditing() {
+    const e = toEditable(comment.body, nameOf);
+    setDraft(e.text);
+    setMentions(e.mentions);
+    setEditing(true);
+    // After the menu closes and hands focus back.
+    setTimeout(() => editor.current?.focus(), 0);
+  }
+
   function save() {
-    const body = draft.trim();
+    const body = toStored(draft, mentions).trim();
     setEditing(false);
-    if (!body || body === comment.body) return setDraft(comment.body);
+    if (!body || body === comment.body) return;
     setThread((t) => t && { ...t, comments: t.comments.map((c) => (c.id === comment.id ? { ...c, body, editedAt: new Date().toISOString() } : c)) });
     startTransition(async () => {
       try {
@@ -158,7 +200,7 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
             </MenuTrigger>
             <MenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
               {mine && (
-                <MenuItem icon={<Pencil />} onSelect={() => setEditing(true)}>
+                <MenuItem icon={<Pencil />} onSelect={startEditing}>
                   Edit update
                 </MenuItem>
               )}
@@ -171,16 +213,20 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
       </div>
 
       {editing ? (
-        <div className="mt-3">
-          <textarea
-            ref={focusAfterMenu}
+        <div data-keeps-escape className="mt-3">
+          <MentionTextarea
+            ref={editor}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            mentions={mentions}
+            people={candidates}
+            onChange={(value, tagged) => {
+              setDraft(value);
+              setMentions(tagged);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
               if (e.key === "Escape") {
-                e.stopPropagation(); // don't close the panel
-                setDraft(comment.body);
+                e.stopPropagation(); // Esc is this editor's (data-keeps-escape holds off the panel)
                 setEditing(false);
               }
             }}
@@ -189,8 +235,10 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
             aria-label="Edit update"
             className="block w-full resize-y rounded-lg border border-primary bg-surface px-3 py-2 text-sm outline-none ring-2 ring-primary/15"
           />
-          <div className="mt-2 flex justify-end gap-2">
-            <Button size="sm" variant="ghost" onClick={() => (setDraft(comment.body), setEditing(false))}>
+          <div className="mt-2 flex items-center gap-2">
+            <TagButton onClick={() => editor.current?.startMention()} />
+            <span className="flex-1" />
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
               Cancel
             </Button>
             <Button size="sm" onClick={save}>
@@ -200,7 +248,7 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
         </div>
       ) : (
         <p className="mt-3 text-sm leading-relaxed break-words whitespace-pre-wrap">
-          <Linkified text={comment.body} />
+          <MentionText text={comment.body} people={everyone} />
         </p>
       )}
 
@@ -218,23 +266,5 @@ function CommentItem({ comment, setThread }: { comment: ThreadComment; setThread
         </div>
       )}
     </li>
-  );
-}
-
-// Turns plain URLs into links; everything else stays text (no HTML is rendered).
-function Linkified({ text }: { text: string }) {
-  const parts = text.split(/(https?:\/\/[^\s<]+)/g);
-  return (
-    <>
-      {parts.map((part, i) =>
-        /^https?:\/\//.test(part) ? (
-          <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-2 hover:underline">
-            {part}
-          </a>
-        ) : (
-          part
-        ),
-      )}
-    </>
   );
 }
