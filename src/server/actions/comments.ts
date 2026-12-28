@@ -1,13 +1,15 @@
 "use server";
 
-// Task panel: the "Updates" thread (comments) and the change history.
+// Task panel: the description, the "Updates" thread (comments) and the
+// change history.
 
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth-guard";
-import { assertCanSeeTasks, isAppAdmin } from "@/server/access";
-import { addCommentAs, commentAuthor as author, commentBody as body, touchTask } from "@/server/tasks/comments";
+import { assertCanSeeTasks } from "@/server/access";
+import { addCommentAs, commentAuthor as author, deleteCommentAs, editCommentAs } from "@/server/tasks/comments";
+import { setDescriptionAs } from "@/server/tasks/description";
 import type { Prisma } from "@/generated/prisma/client";
 
 const id = z.string().min(1);
@@ -16,7 +18,8 @@ export async function loadTaskThread(input: { taskId: string }) {
   const user = await requireUser();
   const { taskId } = z.object({ taskId: id }).parse(input);
   await assertCanSeeTasks(user, [taskId]);
-  const [comments, activity] = await Promise.all([
+  const [task, comments, activity, seen] = await Promise.all([
+    db.task.findUniqueOrThrow({ where: { id: taskId }, select: { description: true } }),
     db.comment.findMany({
       where: { taskId, deletedAt: null },
       orderBy: { createdAt: "desc" },
@@ -29,8 +32,13 @@ export async function loadTaskThread(input: { taskId: string }) {
       take: 200,
       select: { id: true, action: true, field: true, oldValue: true, newValue: true, via: true, createdAt: true, actor: author },
     }),
+    // Opening a task reads the notifications about it.
+    db.notification.updateMany({ where: { userId: user.id, taskId, readAt: null }, data: { readAt: new Date() } }),
   ]);
+  // Only then does the inbox count in the sidebar need redrawing.
+  if (seen.count) refresh();
   return {
+    description: task.description,
     comments: comments.map((c) => ({ ...c, createdAt: c.createdAt.toISOString(), editedAt: c.editedAt?.toISOString() ?? null })),
     activity: activity.map((a) => ({
       ...a,
@@ -52,32 +60,25 @@ export async function addComment(input: { taskId: string; body: string }) {
   return { ...comment, createdAt: comment.createdAt.toISOString(), editedAt: null };
 }
 
-// Authors edit their own updates; admins may also remove anyone's.
-async function ownComment(commentId: string, allowAdmin: boolean) {
-  const user = await requireUser();
-  const comment = await db.comment.findFirstOrThrow({
-    where: { id: commentId, deletedAt: null },
-    select: { authorId: true, taskId: true },
-  });
-  await assertCanSeeTasks(user, [comment.taskId]);
-  const allowed = comment.authorId === user.id || (allowAdmin && isAppAdmin(user));
-  if (!allowed) throw new Error("Not allowed");
-  return comment;
-}
-
+// Authors edit their own updates; admins may also remove anyone's. Both are
+// logged with the text, see src/server/tasks/comments.ts.
 export async function editComment(input: { id: string; body: string }) {
-  const data = z.object({ id, body }).parse(input);
-  const comment = await ownComment(data.id, false);
-  await db.$transaction([
-    db.comment.update({ where: { id: data.id }, data: { body: data.body, editedAt: new Date() } }),
-    touchTask(comment.taskId),
-  ]);
+  const user = await requireUser();
+  await editCommentAs(user, input);
   refresh();
 }
 
 export async function deleteComment(input: { id: string }) {
-  const data = z.object({ id }).parse(input);
-  const comment = await ownComment(data.id, true);
-  await db.$transaction([db.comment.update({ where: { id: data.id }, data: { deletedAt: new Date() } }), touchTask(comment.taskId)]);
+  const user = await requireUser();
+  await deleteCommentAs(user, input);
   refresh();
+}
+
+// Saves the description unless someone else changed it since `base`; then
+// returns theirs (ok: false) and the editor keeps what this person wrote.
+export async function saveDescription(input: { taskId: string; description: string | null; base: string | null }) {
+  const user = await requireUser();
+  const result = await setDescriptionAs(user, input);
+  if (result.ok) refresh();
+  return result;
 }

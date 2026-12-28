@@ -46,7 +46,12 @@ A free, self-hosted work-management tool for a small agency (up to ~20 internal 
 - Due date
 - Priority: Low, Medium, High or Critical
 - Tags: colored, defined per board
-- **Updates:** a comment thread on each task, plus a full log of changes
+- **Description** (optional): longer notes on what the task is about, what's been done and what's blocking it. Anyone who can see the board can edit it; if two people edit at once, the second save is stopped instead of silently overwriting the first.
+- **Updates:** a comment thread on each task
+- **Tagging:** type `@` in a description or an update to tag someone who can see the board. They get a notification in their **Inbox**.
+- **Activity:** a full, append-only log of changes. Description and update edits keep the whole text before and after (deleted updates too), along with who was tagged, by whom and when.
+
+Subtasks have all of the same fields, including their own description, updates and activity.
 
 **Board views**
 - **Table:** rows grouped by section, editing inside the row, expandable subtasks, bulk select and actions, drag to reorder.
@@ -55,10 +60,11 @@ A free, self-hosted work-management tool for a small agency (up to ~20 internal 
 
 **Navigation**
 - A sidebar with Home, **My work**, Favorites, a workspace switcher and the board list.
+- **Inbox:** every place someone tagged you, newest first, with an unread count in the sidebar. Opening the task marks it read.
 - **My work:** every task assigned to you across all workspaces, sorted by due date.
 - **Home:** recently visited boards, plus your overdue tasks and tasks due this week.
 
-Out of scope for v1: automations, integrations, dashboards, timeline/Gantt views, client logins, notifications, custom columns and fine-grained permissions.
+Out of scope for v1: automations, integrations, dashboards, timeline/Gantt views, client logins, email notifications, custom columns and fine-grained permissions.
 
 ## Tech stack
 
@@ -98,7 +104,9 @@ Create a `.env` file in the project root. It is gitignored, so never commit it.
 | `INITIAL_ADMIN_EMAILS` | Comma-separated emails that become admins on their first sign-in |
 | `AUTH_URL` | **Netlify only:** the site's public URL, e.g. `https://your-site.netlify.app` (no trailing slash). Without it, sign-in redirects to Netlify's per-deploy hostname and fails. Don't set it locally. |
 
-If you use the [Neon CLI](https://neon.com/docs/cli), `neon env pull` writes both database URLs for you.
+If you use the [Neon CLI](https://neon.com/docs/cli), `neon env pull` writes both database URLs for you. Sign the CLI in to the account that owns this project under its own profile (`neon login --profile workmanager`) and pass `--profile workmanager` to every Neon command, so a command typed without it can't reach another account's project.
+
+The local `.env` may point at the production branch. Test schema changes on a throwaway branch (`neon branches create --profile workmanager --name <name> --parent production --expires-at <date>`), never by running `prisma migrate` against production.
 
 In Google Cloud, add these authorised redirect URIs to the OAuth client:
 ```
@@ -147,9 +155,11 @@ src/
       table/             Table view (sections, rows, group header, add rows)
       kanban.tsx         Kanban view
       pickers/           status, priority, people, date and tag pickers
-      task-panel/        task side panel: fields, Updates, Activity
+      task-panel/        task side panel: fields, Description, Updates, Activity
+    mentions/            @-tagging: the text box with the people list, and tagged text
+    inbox/               the Inbox list
     my-work/             My work list and Home's "Due soon"
-  lib/                   dates, theme, text, time and other helpers
+  lib/                   dates, theme, text, time, @-mention format and other helpers
   server/
     db.ts                Prisma client on the pooled Neon connection
     auth-guard.ts        requireUser() / requireAdmin()

@@ -6,6 +6,8 @@ import { AccessError, assertCanSeeBoard, boardAudience, visibleBoardWhere, type 
 import { getMyWork } from "@/server/queries/my-work";
 import { createTaskAs, updateTaskAs } from "@/server/tasks/mutations";
 import { addCommentAs } from "@/server/tasks/comments";
+import { setDescriptionAs } from "@/server/tasks/description";
+import { plainText } from "@/lib/mentions";
 import { InvalidReferenceError } from "@/server/tasks/refs";
 import { callerOf, type McpCaller } from "@/server/mcp/auth";
 import type { Prisma } from "@/generated/prisma/client";
@@ -22,8 +24,10 @@ Each board has its own status labels; a status marked done means the task is fin
 A task has one accountable person (who owns the outcome) and any number of responsible
 people (who do the work). Dates are YYYY-MM-DD. Use list_boards to find board, group and
 status ids, and find_people for people's ids, and include each task's url when you mention
-it, so people can open it. Changes are made in the signed-in person's name and shown in the
-task history, so only change what they asked for.`;
+it, so people can open it. A task's description holds longer notes (what it's about, what's
+done, what's blocking). To tag someone in a description or comment, write @[Their name](person_id)
+with an id from find_people; they are notified. Changes are made in the signed-in person's name
+and shown in the task history, so only change what they asked for.`;
 
 const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
 const additive = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
@@ -79,7 +83,7 @@ export function registerTools(server: McpServer) {
     "get_task",
     {
       title: "Get task",
-      description: "One task in full: people, dates, tags, subtasks and the latest 20 comments.",
+      description: "One task in full: description, people, dates, tags, subtasks and the latest 20 comments.",
       inputSchema: z.object({ task_id: z.string().min(1) }),
       annotations: readOnly,
     },
@@ -127,10 +131,16 @@ export function registerTools(server: McpServer) {
     {
       title: "Update task",
       description:
-        "Change a task's name, status, due date, priority or people. Only the fields you pass change; pass null to clear one. responsible_ids replaces the whole list, so include anyone who should stay. Returns the updated task.",
+        "Change a task's name, description, status, due date, priority or people. Only the fields you pass change; pass null to clear one. description and responsible_ids replace what's there, so include anything that should stay. Returns the updated task.",
       inputSchema: z.object({
         task_id: z.string().min(1),
         name: z.string().trim().min(1).max(500).optional(),
+        description: z
+          .string()
+          .max(20_000)
+          .nullable()
+          .optional()
+          .describe("Longer notes, plain text. Tag people as @[Name](person_id) to notify them."),
         status_id: ref.nullable().optional(),
         due: date.nullable().optional(),
         priority: priority.nullable().optional(),
@@ -146,7 +156,7 @@ export function registerTools(server: McpServer) {
     "add_comment",
     {
       title: "Add comment",
-      description: "Post an update (comment) on a task, in your name.",
+      description: "Post an update (comment) on a task, in your name. Tag people as @[Name](person_id) to notify them.",
       inputSchema: z.object({ task_id: z.string().min(1), text: z.string().trim().min(1).max(5000) }),
       annotations: additive,
     },
@@ -299,6 +309,7 @@ async function getTask(caller: McpCaller, taskId: string) {
     where: { AND: [{ id: taskId }, visibleTaskWhere(caller)] },
     select: {
       ...summarySelect,
+      description: true,
       createdAt: true,
       createdBy: { select: { name: true, email: true } },
       tags: { select: { tag: { select: { name: true } } } },
@@ -318,6 +329,7 @@ async function getTask(caller: McpCaller, taskId: string) {
   if (!t) throw new NotFound("No task with that id, or you can't see it.");
   return {
     ...summary(caller, t),
+    description: t.description ?? null,
     tags: t.tags.map((x) => x.tag.name),
     created: { at: t.createdAt.toISOString(), by: person(t.createdBy) },
     subtasks: t.subtasks.map((s) => ({
@@ -327,7 +339,7 @@ async function getTask(caller: McpCaller, taskId: string) {
       done: s.status?.isDone ?? false,
       due: day(s.dueDate),
     })),
-    comments: t.comments.map((c) => ({ by: person(c.author), at: c.createdAt.toISOString(), text: c.body })),
+    comments: t.comments.map((c) => ({ by: person(c.author), at: c.createdAt.toISOString(), text: plainText(c.body) })),
   };
 }
 
@@ -407,6 +419,7 @@ async function updateTask(
   args: {
     task_id: string;
     name?: string;
+    description?: string | null;
     status_id?: string | null;
     due?: string | null;
     priority?: "low" | "medium" | "high" | "critical" | null;
@@ -430,6 +443,9 @@ async function updateTask(
     },
     caller.app,
   );
+  if (args.description !== undefined) {
+    await setDescriptionAs(caller, { taskId: args.task_id, description: args.description }, caller.app);
+  }
   return getTask(caller, args.task_id);
 }
 
